@@ -170,35 +170,14 @@ External weather, exchange-rate, and Wikipedia services are contacted only when 
 - Model and tool results can be incomplete or incorrect and should be verified for important decisions.
 - Inference-provider pricing and model availability can change.
 
-## Publishing on GitHub
-
-Before publishing:
-
-1. Remove local secrets and confirm `.env` is ignored.
-2. Remove local virtual environments and caches:
-
-   ```bash
-   rm -rf fluffy_chatbot/.venv fluffy_chatbot/.pytest_cache fluffy_chatbot/__pycache__
-   ```
-
-3. Review the included policy document if it is organization-specific.
-4. Add a license if you want to specify how others may use your code.
-5. Commit and push the repository.
-
-Example:
-
-```bash
-git init
-git add .
-git commit -m "Initial commit: add Fluffy Chatbot"
-git branch -M main
-git remote add origin https://github.com/<your-username>/<your-repository>.git
-git push -u origin main
-```
 
 ## Contributing
 
 Contributions are welcome. Please open an issue to discuss substantial changes, add or update tests for behavior changes, and run the test suite before submitting a pull request.
+
+## About This Project
+This is a personal hobby project built with **LangChain** and **LangGraph** to explore Retrieval-Augmented Generation (RAG) workflows. It is shared for learning and experimentation purposes and is not intended for production use.
+
 
 ## License
 
