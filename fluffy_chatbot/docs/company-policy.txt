@@ -1,0 +1,12 @@
+Expense Reimbursement Policy
+Employees can submit expense reports for business-related travel, meals, and lodging.
+Receipts are required for all expenses over €25. Meal allowances are capped at €60 per day.
+Travel must be pre-approved by a manager for trips over €500.
+
+Remote Work Policy
+Employees may work remotely up to three days per week. Remote work days must be
+scheduled in advance with the team. A home office stipend of €100 per month is available.
+
+Vacation Policy
+Full-time employees accrue 15 vacation days per year. Vacation requests must be
+submitted at least two weeks in advance. Unused vacation days roll over up to 5 days.
