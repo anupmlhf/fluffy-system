@@ -32,6 +32,59 @@ Every message enters a LangGraph workflow:
 4. If the model requests a tool, LangGraph runs the tool and sends the result back to the model.
 5. LangGraph's in-memory checkpointer keeps conversation context under the CLI thread ID.
 
+```mermaid
+flowchart TD
+    Start([Start]) --> Flags[Parse --voice and --speak]
+    Flags --> Setup[Load configuration; create model, tools, retriever, and graph]
+    Setup --> VoiceMode{--voice enabled?}
+    VoiceMode -->|Yes| LoadVosk[Load local Vosk model]
+    VoiceMode -->|No| InputMode
+    LoadVosk --> InputMode{Choose input method}
+
+    InputMode -->|Typed| Typed[/Read typed prompt/]
+    InputMode -->|Spoken| Mic[Capture microphone audio]
+    Mic --> Recognize[Recognize speech and print partial transcript]
+    Recognize --> StopListening{3 seconds of silence or Ctrl+C?}
+    StopListening -->|No| Recognize
+    StopListening -->|Yes| Transcript[/Submit final transcript/]
+
+    Typed --> CheckInput{Empty, quit, or prompt?}
+    Transcript --> CheckInput
+    CheckInput -->|Empty| InputMode
+    CheckInput -->|quit or exit| End([Exit])
+    CheckInput -->|Prompt| GraphTurn
+
+    subgraph GraphTurn[LangGraph turn]
+        UserMessage[User prompt] --> Search[Web search]
+        UserMessage --> Retrieve[Local document retrieval]
+        Search --> Model[Chat model]
+        Retrieve --> Model
+        Model --> ToolDecision{Tool call requested?}
+        ToolDecision -->|Yes| RunTool[Run tool]
+        RunTool --> Model
+        ToolDecision -->|No| ModelReply[Model reply]
+    end
+
+    ModelReply --> WeatherResult{Successful weather tool result?}
+    WeatherResult -->|Yes| FormatWeather[Format structured weather result and Open-Meteo source]
+    WeatherResult -->|No| WeatherQuery{Weather question?}
+    WeatherQuery -->|Yes| Location{Location in prompt?}
+    Location -->|Yes| DirectWeather[Fetch weather for named location]
+    Location -->|No| AskLocation[Ask user for a location]
+    WeatherQuery -->|No| FormatReply[Use model reply and append available sources]
+
+    FormatWeather --> Print[Print full reply]
+    DirectWeather --> Print
+    AskLocation --> Print
+    FormatReply --> Print
+    Print --> SpeakMode{--speak enabled?}
+    SpeakMode -->|No| InputMode
+    SpeakMode -->|Yes| Speak[Speak answer; omit Sources section]
+    Speak --> StopSpeech{Ctrl+C pressed?}
+    StopSpeech -->|Yes| InputMode
+    StopSpeech -->|No, finished| InputMode
+```
+
 ## Requirements
 
 - Python 3.12 or newer
