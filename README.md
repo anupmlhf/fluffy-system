@@ -10,9 +10,10 @@ The app uses the Hugging Face Inference Providers OpenAI-compatible API. By defa
 - Local RAG over `.txt` and `.md` files in `docs/`
 - Short-lived conversation memory for a terminal session
 - Hugging Face-hosted chat model support
+- Optional spoken prompts using local Vosk speech recognition
 - Tool calling for:
   - Currency exchange and conversion
-  - Current weather
+  - Current weather for named places or coordinates, using °F in North America and °C elsewhere
   - Safe mathematical expressions
   - Length, weight, and temperature conversions
   - Current date and time in IANA time zones
@@ -107,6 +108,18 @@ uv run python fluffy_chatbot/chatbot.py --speak
 
 The `--speak` option uses macOS's built-in `say` command on macOS and `pyttsx3` on other platforms. Press `Ctrl+C` while a reply is being spoken to stop that reply and continue chatting; at the input prompt, `Ctrl+C` exits the chatbot. Speech is generated locally and isn't sent to an online service. Without `--speak`, replies are displayed as text only.
 
+To speak prompts into the chatbot instead of typing them, run:
+
+```bash
+uv run python fluffy_chatbot/chatbot.py --voice
+```
+
+Vosk streams the recognized text to the terminal while you speak and submits it after three seconds of silence. Press `Ctrl+C` to finish and submit the current prompt early. Say `quit` or `exit` to leave voice mode. Combine `--voice` and `--speak` for a spoken conversation:
+
+```bash
+uv run python fluffy_chatbot/chatbot.py --voice --speak
+```
+
 ## Live Speech to Text
 
 ```bash
@@ -123,6 +136,7 @@ For a native C++ version that can be built on macOS and Raspberry Pi, see [`audi
 What are the latest developments in renewable energy?
 What does the company policy say about remote work?
 Convert 100 EUR to USD.
+What is the current weather in Kathmandu, Nepal?
 What is the weather at latitude 27.7172 and longitude 85.324?
 Calculate sqrt(144) + 3**2.
 Convert 25 miles to kilometers.

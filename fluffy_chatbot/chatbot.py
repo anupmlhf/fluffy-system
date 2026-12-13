@@ -15,6 +15,7 @@ Requires HF_TOKEN. Optional: HF_MODEL.
 
 import argparse
 import ast
+import json
 import math
 import os
 import re
@@ -41,11 +42,19 @@ HF_ROUTER = "https://router.huggingface.co/v1"
 DEFAULT_MODEL = "meta-llama/Llama-3.1-8B-Instruct:cheapest"
 
 SYSTEM_PROMPT = (
-    "You are a friendly, concise chatbot. Answer the user using the web "
-    "search results and local documents when they contain relevant facts. "
-    "Cite the source title or local filename inline for factual claims based "
-    "on them. Do not invent citations. If these sources do not cover the "
-    "question, say so and answer from general knowledge."
+    "You are a friendly, concise chatbot. Use supplied web results and local "
+    "documents when relevant; cite their titles or filenames inline and never "
+    "invent citations. Use tools for live information. For current weather in "
+    "a named place, call get_weather_for_location; for coordinates, call "
+    "get_weather. Do not guess current weather or answer it from general "
+    "knowledge. If no location is given or the location is ambiguous, ask the "
+    "user to clarify. For location or coordinate lookups, use get_location. "
+    "When reporting weather, include the resolved location, current conditions, "
+    "and temperature exactly as returned, including its unit; do not omit or "
+    "convert the unit. Identify Open-Meteo as the weather data source. If a "
+    "weather or location tool returns an error or no data, explain that instead "
+    "of guessing. For other questions not covered by relevant sources or tools, "
+    "answer from general knowledge."
 )
 
 MAX_RESULTS = 5
@@ -215,28 +224,185 @@ def convert_currency(amount: float, base: str, target: str) -> dict:
     }
 
 
+WEATHER_CODE_DESCRIPTIONS = {
+    0: "Clear sky",
+    1: "Mainly clear",
+    2: "Partly cloudy",
+    3: "Overcast",
+    45: "Fog",
+    48: "Depositing rime fog",
+    51: "Light drizzle",
+    53: "Moderate drizzle",
+    55: "Dense drizzle",
+    56: "Light freezing drizzle",
+    57: "Dense freezing drizzle",
+    61: "Slight rain",
+    63: "Moderate rain",
+    65: "Heavy rain",
+    66: "Light freezing rain",
+    67: "Heavy freezing rain",
+    71: "Slight snow fall",
+    73: "Moderate snow fall",
+    75: "Heavy snow fall",
+    77: "Snow grains",
+    80: "Slight rain showers",
+    81: "Moderate rain showers",
+    82: "Violent rain showers",
+    85: "Slight snow showers",
+    86: "Heavy snow showers",
+    95: "Thunderstorm",
+    96: "Thunderstorm with slight hail",
+    99: "Thunderstorm with heavy hail",
+}
+FAHRENHEIT_COUNTRY_CODES = {
+    "AG", "AI", "AW", "BB", "BL", "BM", "BQ", "BS", "BZ", "CA", "CR", "CU",
+    "CW", "DM", "DO", "GD", "GL", "GP", "GT", "HN", "HT", "JM", "KN", "KY",
+    "LC", "MF", "MQ", "MS", "MX", "NI", "PA", "PM", "PR", "SX", "SV", "TC",
+    "TT", "US", "VC", "VG", "VI",
+}
+
+
+def _geocode_location(location: str) -> dict:
+    location = location.strip()
+    if not location:
+        return {"error": "A city or location name is required."}
+    try:
+        resp = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": location, "count": 1, "language": "en", "format": "json"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        results = data.get("results") or []
+        if not results:
+            return {"error": f"No location found for '{location}'."}
+        result = results[0]
+        name_parts = [
+            result.get("name"),
+            result.get("admin1"),
+            result.get("country"),
+        ]
+        return {
+            "location": ", ".join(dict.fromkeys(part for part in name_parts if part)),
+            "latitude": result["latitude"],
+            "longitude": result["longitude"],
+            "country_code": result.get("country_code"),
+            "timezone": result.get("timezone"),
+        }
+    except Exception as exc:
+        return {"error": f"Location lookup failed: {exc}"}
+
+
+@tool
+def get_location(location: str) -> dict:
+    """Find the coordinates of a city, town, or other named location.
+
+    Args:
+        location: Place name, optionally followed by its region or country.
+    """
+    return _geocode_location(location)
+
+
+def _get_weather_at_coordinates(
+    latitude: float,
+    longitude: float,
+    temperature_unit: str = "celsius",
+) -> dict:
+    if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+        return {"error": "Latitude must be between -90 and 90 and longitude between -180 and 180."}
+    try:
+        resp = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": latitude,
+                "longitude": longitude,
+                "current": (
+                    "temperature_2m,relative_humidity_2m,apparent_temperature,"
+                    "is_day,precipitation,weather_code,wind_speed_10m"
+                ),
+                "timezone": "auto",
+                "temperature_unit": temperature_unit,
+            },
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        current = data.get("current")
+        if not current:
+            return {"error": "Weather service returned no current conditions."}
+        temperature = current.get("temperature_2m")
+        if temperature is None:
+            return {"error": "Weather service returned no current temperature."}
+        current_units = data.get("current_units", {})
+        temperature_symbol = current_units.get(
+            "temperature_2m",
+            "°F" if temperature_unit == "fahrenheit" else "°C",
+        ) or ("°F" if temperature_unit == "fahrenheit" else "°C")
+        weather_code = current.get("weather_code")
+        feels_like = current.get("apparent_temperature")
+        return {
+            "latitude": latitude,
+            "longitude": longitude,
+            "temperature": f"{temperature} {temperature_symbol}",
+            "temperature_value": temperature,
+            "temperature_unit": temperature_symbol,
+            "feels_like": (
+                f"{feels_like} {temperature_symbol}" if feels_like is not None else None
+            ),
+            "humidity": current.get("relative_humidity_2m"),
+            "precipitation": current.get("precipitation"),
+            "weather_code": weather_code,
+            "conditions": WEATHER_CODE_DESCRIPTIONS.get(weather_code, "Unknown"),
+            "windspeed": current.get("wind_speed_10m"),
+            "wind_speed_unit": current_units.get("wind_speed_10m", "km/h"),
+            "time": current.get("time"),
+            "source": "Open-Meteo",
+        }
+    except Exception as exc:
+        return {"error": f"Weather lookup failed: {exc}"}
+
+
 @tool
 def get_weather(latitude: float, longitude: float) -> dict:
-    """Get current weather for given coordinates using Open-Meteo.
+    """Get current weather for coordinates using Open-Meteo.
+
+    For a named city or place, use get_weather_for_location instead.
 
     Args:
         latitude: Latitude of the location.
         longitude: Longitude of the location.
     """
-    try:
-        url = f"https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}&current=temperature_2m,windspeed_10m,weathercode&timezone=auto"
-        resp = requests.get(url, timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
-        current = data.get("current", {})
-        return {
-            "temperature": current.get("temperature_2m"),
-            "windspeed": current.get("windspeed_10m"),
-            "weathercode": current.get("weathercode"),
-            "time": current.get("time"),
-        }
-    except Exception as exc:
-        return {"error": str(exc)}
+    return _get_weather_at_coordinates(latitude, longitude)
+
+
+def _get_weather_for_location(location: str) -> dict:
+    resolved = _geocode_location(location)
+    if "error" in resolved:
+        return resolved
+    temperature_unit = (
+        "fahrenheit"
+        if resolved.get("country_code") in FAHRENHEIT_COUNTRY_CODES
+        else "celsius"
+    )
+    weather = _get_weather_at_coordinates(
+        resolved["latitude"],
+        resolved["longitude"],
+        temperature_unit,
+    )
+    if "error" in weather:
+        return weather
+    return {"location": resolved["location"], **weather}
+
+
+@tool
+def get_weather_for_location(location: str) -> dict:
+    """Look up current weather for a named city, town, or location.
+
+    Args:
+        location: Place name, optionally followed by its region or country.
+    """
+    return _get_weather_for_location(location)
 
 
 _SAFE_MATH = {
@@ -471,20 +637,119 @@ def _format_sources(search_results: str, documents: list[str]) -> list[str]:
     return sources
 
 
+def _format_weather_result(result: dict) -> str | None:
+    if result.get("error") or not result.get("temperature"):
+        return None
+    location = result.get("location") or (
+        f"coordinates {result.get('latitude')}, {result.get('longitude')}"
+    )
+    conditions = result.get("conditions", "Conditions unavailable")
+    lines = [
+        f"Current weather in {location}: {conditions}.",
+        f"Temperature: {result['temperature']}.",
+    ]
+    if result.get("feels_like"):
+        lines.append(f"Feels like: {result['feels_like']}.")
+    if result.get("humidity") is not None:
+        lines.append(f"Humidity: {result['humidity']}%.")
+    if result.get("windspeed") is not None:
+        lines.append(
+            f"Wind: {result['windspeed']} {result.get('wind_speed_unit', 'km/h')}."
+        )
+    if result.get("time"):
+        lines.append(f"Local time: {result['time']}.")
+    return " ".join(lines) + "\n\nSources:\n- Open-Meteo"
+
+
+def _format_weather_reply(messages: list[BaseMessage]) -> str | None:
+    latest_user_index = max(
+        (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
+        default=-1,
+    )
+    for message in reversed(messages[latest_user_index + 1 :]):
+        if not isinstance(message, ToolMessage) or message.name not in {
+            "get_weather",
+            "get_weather_for_location",
+        }:
+            continue
+        result = message.content
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except json.JSONDecodeError:
+                return None
+        if isinstance(result, dict):
+            return _format_weather_result(result)
+        return None
+    return None
+
+
+def _is_weather_query(text: str) -> bool:
+    return bool(re.search(r"\b(weather|temperature|forecast|rain|snow)\b", text, re.IGNORECASE))
+
+
+def _extract_weather_location(text: str) -> str | None:
+    matches = list(re.finditer(r"\b(?:in|at)\s+(.+)", text, re.IGNORECASE))
+    if matches:
+        location = matches[-1].group(1)
+    else:
+        match = re.search(
+            r"\bfor\s+(?!the\s+(?:next|following)\b)(.+)",
+            text,
+            re.IGNORECASE,
+        )
+        if not match:
+            return None
+        location = match.group(1)
+
+    location = re.split(r"[?.!;]", location, maxsplit=1)[0].strip()
+    location = re.sub(
+        r"\s+(?:for\s+)?(?:right now|currently|today|tonight|tomorrow|please)$",
+        "",
+        location,
+        flags=re.IGNORECASE,
+    )
+    return location or None
+
+
 def chat_turn(graph, text: str, thread_id: str) -> str:
     """Send one user message and return the assistant's reply text."""
     result = graph.invoke(
         {"messages": [HumanMessage(text)]},
         {"configurable": {"thread_id": thread_id}},
     )
-    reply = _latest_reply(result["messages"])
-    sources = _format_sources(
-        result.get("search_results", ""),
-        result.get("documents", []),
-    )
-    if sources:
-        reply = f"{reply}\n\nSources:\n" + "\n".join(f"- {source}" for source in sources)
+    messages = result["messages"]
+    reply = _format_weather_reply(messages)
+    if reply is None and _is_weather_query(text):
+        location = _extract_weather_location(text)
+        if location:
+            weather = _get_weather_for_location(location)
+            reply = _format_weather_result(weather)
+            if reply is None:
+                reply = f"Current weather lookup failed: {weather.get('error', 'no current data returned')}."
+        else:
+            reply = "Which location should I check for the current weather?"
+    if reply is None:
+        reply = _latest_reply(messages)
+        sources = _format_sources(
+            result.get("search_results", ""),
+            result.get("documents", []),
+        )
+        if sources:
+            reply = f"{reply}\n\nSources:\n" + "\n".join(f"- {source}" for source in sources)
     return reply
+
+
+def load_voice_model():
+    from speech_to_text import Model
+
+    return Model(lang="en-us")
+
+
+def listen_for_prompt(model) -> str:
+    from speech_to_text import transcribe_once
+
+    return transcribe_once(model)
 
 
 def create_speech_engine():
@@ -522,6 +787,11 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Read chatbot replies aloud using the system voice",
     )
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        help="Capture user prompts from the microphone using local speech recognition",
+    )
     args = parser.parse_args(argv)
 
     load_dotenv()
@@ -541,7 +811,17 @@ def main(argv: list[str] | None = None) -> None:
         docs = load_documents(DOCS_DIR)
         if docs:
             retriever = SimpleRAGRetriever(docs)
-    all_tools = [get_exchange_rate, convert_currency, get_weather, calculate, convert_unit, get_current_time, search_wikipedia]
+    all_tools = [
+        get_exchange_rate,
+        convert_currency,
+        get_weather,
+        get_weather_for_location,
+        get_location,
+        calculate,
+        convert_unit,
+        get_current_time,
+        search_wikipedia,
+    ]
     #all_tools = [get_exchange_rate, convert_currency, get_weather, calculate, convert_unit, get_current_time]
     graph = build_graph(
         ChatOpenAI(
@@ -554,12 +834,17 @@ def main(argv: list[str] | None = None) -> None:
         tools=all_tools,
     )
     thread_id = "cli"
+    voice_model = load_voice_model() if args.voice else None
     speech_engine = create_speech_engine() if args.speak else None
 
-    print("LangGraph chatbot. Type a message, or 'quit' to exit.")
+    input_mode = "Speak a message" if args.voice else "Type a message"
+    print(f"LangGraph chatbot. {input_mode}, or say/type 'quit' to exit.")
     while True:
         try:
-            text = input("You: ").strip()
+            if args.voice:
+                text = listen_for_prompt(voice_model).strip()
+            else:
+                text = input("You: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -570,8 +855,9 @@ def main(argv: list[str] | None = None) -> None:
         #print("Searching the web...")
         reply = chat_turn(graph, text, thread_id)
         print(f"Bot: {reply}")
-        if args.speak and reply:
-            speak_text(speech_engine, reply)
+        spoken_reply = reply.partition("\n\nSources:\n")[0]
+        if args.speak and spoken_reply:
+            speak_text(speech_engine, spoken_reply)
 
 
 if __name__ == "__main__":

@@ -5,9 +5,10 @@ Pure helper functions are tested directly. Functions that reach the network
 with mocked dependencies so no HF_TOKEN or internet access is required.
 """
 
+import json
 from unittest.mock import MagicMock, patch
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 import chatbot
 
@@ -89,6 +90,103 @@ def test_search_web_exception_returns_error_message():
     assert result == "Web search failed: network down"
 
 
+def test_get_weather_for_location_uses_celsius_in_europe():
+    location_response = MagicMock()
+    location_response.json.return_value = {
+        "results": [
+            {
+                "name": "Paris",
+                "admin1": "Île-de-France",
+                "country": "France",
+                "country_code": "FR",
+                "latitude": 48.8566,
+                "longitude": 2.3522,
+                "timezone": "Europe/Paris",
+            }
+        ]
+    }
+    weather_response = MagicMock()
+    weather_response.json.return_value = {
+        "current": {
+            "temperature_2m": 22.4,
+            "relative_humidity_2m": 55,
+            "apparent_temperature": 23.1,
+            "precipitation": 0.0,
+            "weather_code": 2,
+            "wind_speed_10m": 8.5,
+            "time": "2026-12-13T12:00",
+        },
+        "current_units": {"temperature_2m": "°C", "wind_speed_10m": "km/h"},
+    }
+
+    with patch.object(
+        chatbot.requests,
+        "get",
+        side_effect=[location_response, weather_response],
+    ) as get:
+        result = chatbot.get_weather_for_location.invoke({"location": "Paris"})
+
+    assert result["location"] == "Paris, Île-de-France, France"
+    assert result["temperature"] == "22.4 °C"
+    assert result["temperature_unit"] == "°C"
+    assert result["conditions"] == "Partly cloudy"
+    assert result["windspeed"] == 8.5
+    assert result["source"] == "Open-Meteo"
+    assert get.call_args_list[0].args[0] == "https://geocoding-api.open-meteo.com/v1/search"
+    assert get.call_args_list[1].args[0] == "https://api.open-meteo.com/v1/forecast"
+    assert get.call_args_list[1].kwargs["params"]["latitude"] == 48.8566
+    assert get.call_args_list[1].kwargs["params"]["longitude"] == 2.3522
+    assert get.call_args_list[1].kwargs["params"]["temperature_unit"] == "celsius"
+
+
+def test_get_weather_for_location_uses_fahrenheit_in_north_america():
+    location_response = MagicMock()
+    location_response.json.return_value = {
+        "results": [
+            {
+                "name": "Toronto",
+                "admin1": "Ontario",
+                "country": "Canada",
+                "country_code": "CA",
+                "latitude": 43.6532,
+                "longitude": -79.3832,
+            }
+        ]
+    }
+    weather_response = MagicMock()
+    weather_response.json.return_value = {
+        "current": {
+            "temperature_2m": 72.5,
+            "apparent_temperature": 73.1,
+            "weather_code": 1,
+        },
+        "current_units": {"temperature_2m": "°F"},
+    }
+
+    with patch.object(
+        chatbot.requests,
+        "get",
+        side_effect=[location_response, weather_response],
+    ) as get:
+        result = chatbot.get_weather_for_location.invoke({"location": "Toronto"})
+
+    assert result["temperature"] == "72.5 °F"
+    assert result["temperature_unit"] == "°F"
+    assert result["feels_like"] == "73.1 °F"
+    assert get.call_args_list[1].kwargs["params"]["temperature_unit"] == "fahrenheit"
+
+
+def test_get_weather_for_location_reports_unknown_places():
+    location_response = MagicMock()
+    location_response.json.return_value = {"results": []}
+
+    with patch.object(chatbot.requests, "get", return_value=location_response) as get:
+        result = chatbot.get_weather_for_location.invoke({"location": "not a real place"})
+
+    assert result == {"error": "No location found for 'not a real place'."}
+    get.assert_called_once()
+
+
 def test_build_graph_has_expected_nodes_and_edges():
     model = MagicMock()
     graph = chatbot.build_graph(model)
@@ -145,6 +243,93 @@ def test_chat_turn_does_not_add_empty_sources_section():
     assert chatbot.chat_turn(fake_graph, "hello", thread_id="t1") == "Hello there."
 
 
+def test_chat_turn_uses_weather_tool_temperature_without_model_conversion():
+    fake_graph = MagicMock()
+    fake_graph.invoke.return_value = {
+        "messages": [
+            HumanMessage("What is the weather in Munich?"),
+            ToolMessage(
+                name="get_weather_for_location",
+                tool_call_id="weather-call",
+                content=json.dumps(
+                    {
+                        "location": "Munich, Bavaria, Germany",
+                        "conditions": "Overcast",
+                        "temperature": "12 °C",
+                        "feels_like": "11 °C",
+                        "humidity": 70,
+                        "windspeed": 8.0,
+                        "wind_speed_unit": "km/h",
+                        "time": "2026-12-13T19:00",
+                        "source": "Open-Meteo",
+                    }
+                ),
+            ),
+            AIMessage("Temperature: 12 °C (54 °F)."),
+        ],
+        "search_results": "No web results found.",
+        "documents": [],
+    }
+
+    reply = chatbot.chat_turn(fake_graph, "What is the weather in Munich?", thread_id="t1")
+
+    assert "Temperature: 12 °C." in reply
+    assert "Feels like: 11 °C." in reply
+    assert "54 °F" not in reply
+    assert "Sources:\n- Open-Meteo" in reply
+
+
+def test_chat_turn_fetches_weather_if_model_skips_weather_tool():
+    fake_graph = MagicMock()
+    fake_graph.invoke.return_value = {
+        "messages": [
+            HumanMessage("What is the current weather in Munich, Germany?"),
+            AIMessage("Current temperature in Munich is 12 °C."),
+        ],
+        "search_results": "No web results found.",
+        "documents": [],
+    }
+    weather_result = {
+        "location": "Munich, Bavaria, Germany",
+        "conditions": "Slight rain",
+        "temperature": "6.4 °C",
+        "feels_like": "2.2 °C",
+        "time": "2026-12-13T19:00",
+        "source": "Open-Meteo",
+    }
+
+    with patch.object(
+        chatbot,
+        "_get_weather_for_location",
+        return_value=weather_result,
+    ) as get_weather:
+        reply = chatbot.chat_turn(
+            fake_graph,
+            "What is the current weather in Munich, Germany?",
+            thread_id="t1",
+        )
+
+    get_weather.assert_called_once_with("Munich, Germany")
+    assert "Temperature: 6.4 °C." in reply
+    assert "12 °C" not in reply
+
+
+def test_chat_turn_asks_for_location_in_weather_query_without_one():
+    fake_graph = MagicMock()
+    fake_graph.invoke.return_value = {
+        "messages": [
+            HumanMessage("What is the current weather?"),
+            AIMessage("It is currently 12 °C."),
+        ],
+        "search_results": "No web results found.",
+        "documents": [],
+    }
+
+    assert chatbot.chat_turn(fake_graph, "What is the current weather?", "t1") == (
+        "Which location should I check for the current weather?"
+    )
+
+
 def test_main_loads_dotenv_before_reading_hf_token(monkeypatch):
     monkeypatch.delenv("HF_TOKEN", raising=False)
 
@@ -165,6 +350,9 @@ def test_main_loads_dotenv_before_reading_hf_token(monkeypatch):
         temperature=0.7,
     )
     build_graph.assert_called_once()
+    registered_tools = build_graph.call_args.kwargs["tools"]
+    assert chatbot.get_weather_for_location in registered_tools
+    assert chatbot.get_location in registered_tools
 
 
 def test_main_prints_used_model_first(monkeypatch, capsys):
@@ -180,7 +368,7 @@ def test_main_prints_used_model_first(monkeypatch, capsys):
     assert output.splitlines()[0] == "Using model: test/model"
 
 
-def test_main_speaks_replies_when_enabled(monkeypatch):
+def test_main_speaks_answer_but_only_prints_sources(monkeypatch, capsys):
     monkeypatch.setenv("HF_TOKEN", "test-token")
     processes = [MagicMock(), MagicMock()]
 
@@ -191,7 +379,10 @@ def test_main_speaks_replies_when_enabled(monkeypatch):
                     with patch.object(
                         chatbot,
                         "chat_turn",
-                        side_effect=["Hello there.", "How can I help?"],
+                        side_effect=[
+                            "Hello there.",
+                            "How can I help?\n\nSources:\n- company-policy.txt",
+                        ],
                     ):
                         with patch("builtins.input", side_effect=["hello", "help", "quit"]):
                             chatbot.main(["--speak"])
@@ -201,6 +392,25 @@ def test_main_speaks_replies_when_enabled(monkeypatch):
         (["say", "How can I help?"],),
     ]
     assert all(process.wait.called for process in processes)
+    assert "Sources:\n- company-policy.txt" in capsys.readouterr().out
+
+
+def test_main_uses_transcribed_prompt_in_voice_mode(monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "test-token")
+    voice_model = object()
+
+    with patch.object(chatbot, "load_voice_model", return_value=voice_model):
+        with patch.object(
+            chatbot,
+            "listen_for_prompt",
+            side_effect=["What is the weather?", "quit"],
+        ):
+            with patch.object(chatbot, "ChatOpenAI"):
+                with patch.object(chatbot, "build_graph"):
+                    with patch.object(chatbot, "chat_turn", return_value="Sunny.") as chat_turn:
+                        chatbot.main(["--voice"])
+
+    assert chat_turn.call_args.args[1] == "What is the weather?"
 
 
 def test_speak_text_ctrl_c_stops_macos_speech(monkeypatch):
