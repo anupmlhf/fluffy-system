@@ -13,10 +13,12 @@ about $0.02 per million input tokens and $0.04 per million output tokens).
 Requires HF_TOKEN. Optional: HF_MODEL.
 """
 
+import argparse
 import ast
 import math
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -40,8 +42,9 @@ DEFAULT_MODEL = "meta-llama/Llama-3.1-8B-Instruct:cheapest"
 
 SYSTEM_PROMPT = (
     "You are a friendly, concise chatbot. Answer the user using the web "
-    "search results when they contain relevant, current facts. Mention the "
-    "source title or URL for those facts. If the results do not cover the "
+    "search results and local documents when they contain relevant facts. "
+    "Cite the source title or local filename inline for factual claims based "
+    "on them. Do not invent citations. If these sources do not cover the "
     "question, say so and answer from general knowledge."
 )
 
@@ -452,16 +455,75 @@ def _latest_reply(messages) -> str:
     return ""
 
 
+def _format_sources(search_results: str, documents: list[str]) -> list[str]:
+    sources = []
+    for result in search_results.split("\n\n"):
+        lines = result.splitlines()
+        if len(lines) >= 2 and lines[1].startswith(("http://", "https://")):
+            title = re.sub(r"^\d+\.\s*", "", lines[0]).strip()
+            sources.append(f"{title}: {lines[1]}")
+
+    for document in documents:
+        if document.startswith("[") and "]" in document:
+            source = document[1 : document.index("]")]
+            if source and source not in sources:
+                sources.append(source)
+    return sources
+
+
 def chat_turn(graph, text: str, thread_id: str) -> str:
     """Send one user message and return the assistant's reply text."""
     result = graph.invoke(
         {"messages": [HumanMessage(text)]},
         {"configurable": {"thread_id": thread_id}},
     )
-    return _latest_reply(result["messages"])
+    reply = _latest_reply(result["messages"])
+    sources = _format_sources(
+        result.get("search_results", ""),
+        result.get("documents", []),
+    )
+    if sources:
+        reply = f"{reply}\n\nSources:\n" + "\n".join(f"- {source}" for source in sources)
+    return reply
 
 
-def main() -> None:
+def create_speech_engine():
+    """Create an offline text-to-speech engine when speech output is enabled."""
+    if sys.platform == "darwin":
+        return None
+
+    import pyttsx3
+
+    return pyttsx3.init()
+
+
+def speak_text(engine, text: str) -> None:
+    if sys.platform == "darwin":
+        process = subprocess.Popen(["say", text])
+        try:
+            process.wait()
+        except KeyboardInterrupt:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
+        return
+
+    engine.say(text)
+    try:
+        engine.runAndWait()
+    except KeyboardInterrupt:
+        engine.stop()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Run the Fluffy terminal chatbot.")
+    parser.add_argument(
+        "--speak",
+        action="store_true",
+        help="Read chatbot replies aloud using the system voice",
+    )
+    args = parser.parse_args(argv)
+
     load_dotenv()
     token = os.environ.get("HF_TOKEN")
     if not token:
@@ -472,6 +534,8 @@ def main() -> None:
         raise SystemExit(1)
 
     model_name = os.environ.get("HF_MODEL", DEFAULT_MODEL)
+    print(f"Using model: {model_name}")
+
     retriever = None
     if os.path.isdir(DOCS_DIR):
         docs = load_documents(DOCS_DIR)
@@ -490,8 +554,9 @@ def main() -> None:
         tools=all_tools,
     )
     thread_id = "cli"
+    speech_engine = create_speech_engine() if args.speak else None
 
-    print(f"LangGraph chatbot ({model_name}). Type a message, or 'quit' to exit.")
+    print("LangGraph chatbot. Type a message, or 'quit' to exit.")
     while True:
         try:
             text = input("You: ").strip()
@@ -505,6 +570,8 @@ def main() -> None:
         #print("Searching the web...")
         reply = chat_turn(graph, text, thread_id)
         print(f"Bot: {reply}")
+        if args.speak and reply:
+            speak_text(speech_engine, reply)
 
 
 if __name__ == "__main__":

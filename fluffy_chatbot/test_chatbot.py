@@ -113,6 +113,38 @@ def test_chat_turn_uses_graph_and_returns_ai_reply():
     assert reply == "Paris is the capital of France."
 
 
+def test_chat_turn_includes_web_and_document_sources():
+    fake_graph = MagicMock()
+    fake_graph.invoke.return_value = {
+        "messages": [AIMessage(content="Paris is the capital of France.")],
+        "search_results": (
+            "1. France - Wikipedia\nhttps://example.com/france\n"
+            "Paris is the capital of France."
+        ),
+        "documents": ["[travel-guide.txt] Paris is the capital."],
+    }
+
+    reply = chatbot.chat_turn(fake_graph, "capital of France?", thread_id="t1")
+
+    assert reply == (
+        "Paris is the capital of France.\n\n"
+        "Sources:\n"
+        "- France - Wikipedia: https://example.com/france\n"
+        "- travel-guide.txt"
+    )
+
+
+def test_chat_turn_does_not_add_empty_sources_section():
+    fake_graph = MagicMock()
+    fake_graph.invoke.return_value = {
+        "messages": [AIMessage(content="Hello there.")],
+        "search_results": "No web results found.",
+        "documents": [],
+    }
+
+    assert chatbot.chat_turn(fake_graph, "hello", thread_id="t1") == "Hello there."
+
+
 def test_main_loads_dotenv_before_reading_hf_token(monkeypatch):
     monkeypatch.delenv("HF_TOKEN", raising=False)
 
@@ -123,7 +155,7 @@ def test_main_loads_dotenv_before_reading_hf_token(monkeypatch):
         with patch.object(chatbot, "ChatOpenAI") as chat_model:
             with patch.object(chatbot, "build_graph") as build_graph:
                 with patch("builtins.input", side_effect=["quit"]):
-                    chatbot.main()
+                    chatbot.main([])
 
     load_env.assert_called_once_with()
     chat_model.assert_called_once_with(
@@ -133,6 +165,75 @@ def test_main_loads_dotenv_before_reading_hf_token(monkeypatch):
         temperature=0.7,
     )
     build_graph.assert_called_once()
+
+
+def test_main_prints_used_model_first(monkeypatch, capsys):
+    monkeypatch.setenv("HF_TOKEN", "test-token")
+    monkeypatch.setenv("HF_MODEL", "test/model")
+
+    with patch.object(chatbot, "ChatOpenAI"):
+        with patch.object(chatbot, "build_graph"):
+            with patch("builtins.input", side_effect=["quit"]):
+                chatbot.main([])
+
+    output = capsys.readouterr().out
+    assert output.splitlines()[0] == "Using model: test/model"
+
+
+def test_main_speaks_replies_when_enabled(monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "test-token")
+    processes = [MagicMock(), MagicMock()]
+
+    with patch.object(chatbot.sys, "platform", "darwin"):
+        with patch.object(chatbot.subprocess, "Popen", side_effect=processes) as popen:
+            with patch.object(chatbot, "ChatOpenAI"):
+                with patch.object(chatbot, "build_graph"):
+                    with patch.object(
+                        chatbot,
+                        "chat_turn",
+                        side_effect=["Hello there.", "How can I help?"],
+                    ):
+                        with patch("builtins.input", side_effect=["hello", "help", "quit"]):
+                            chatbot.main(["--speak"])
+
+    assert [call.args for call in popen.call_args_list] == [
+        (["say", "Hello there."],),
+        (["say", "How can I help?"],),
+    ]
+    assert all(process.wait.called for process in processes)
+
+
+def test_speak_text_ctrl_c_stops_macos_speech(monkeypatch):
+    monkeypatch.setattr(chatbot.sys, "platform", "darwin")
+    process = MagicMock()
+    process.wait.side_effect = [KeyboardInterrupt, None]
+    process.poll.return_value = None
+
+    with patch.object(chatbot.subprocess, "Popen", return_value=process):
+        chatbot.speak_text(None, "Long reply.")
+
+    process.terminate.assert_called_once_with()
+    assert process.wait.call_count == 2
+
+
+def test_speak_text_uses_pyttsx3_engine_off_macos(monkeypatch):
+    monkeypatch.setattr(chatbot.sys, "platform", "linux")
+    engine = MagicMock()
+
+    chatbot.speak_text(engine, "Reply.")
+
+    engine.say.assert_called_once_with("Reply.")
+    engine.runAndWait.assert_called_once_with()
+
+
+def test_speak_text_ctrl_c_stops_pyttsx3_speech(monkeypatch):
+    monkeypatch.setattr(chatbot.sys, "platform", "linux")
+    engine = MagicMock()
+    engine.runAndWait.side_effect = KeyboardInterrupt
+
+    chatbot.speak_text(engine, "Long reply.")
+
+    engine.stop.assert_called_once_with()
 
 
 def test_split_text_chunks_by_size():

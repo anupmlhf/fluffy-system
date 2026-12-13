@@ -1,5 +1,0 @@
-langgraph
-langchain-core
-langchain-openai
-ddgs
-python-dotenv

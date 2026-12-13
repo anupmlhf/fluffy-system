@@ -1,0 +1,31 @@
+[project]
+name = "fluffy-sandbox"
+version = "0.1.0"
+description = "A terminal chatbot with local speech input and output"
+readme = "README.md"
+authors = [
+    { name = "Anup Shrestha", email = "anupml.hf@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "ddgs",
+    "langchain-core",
+    "langchain-openai",
+    "langgraph",
+    "pyttsx3; sys_platform != 'darwin'",
+    "python-dotenv",
+    "sounddevice",
+    "vosk==0.3.44",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+]
+
+[project.scripts]
+fluffy-sandbox = "fluffy_sandbox:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"

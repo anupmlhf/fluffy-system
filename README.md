@@ -18,6 +18,7 @@ The app uses the Hugging Face Inference Providers OpenAI-compatible API. By defa
   - Current date and time in IANA time zones
   - Wikipedia summaries
 - Automatic source information in replies
+- Source references appended when web results or local documents are provided
 - Unit-tested helper functions and graph setup
 
 ## How It Works
@@ -32,12 +33,13 @@ Every message enters a LangGraph workflow:
 
 ## Requirements
 
-- Python 3.10 or newer
+- Python 3.12 or newer
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) for dependency and environment management
 - A Hugging Face account
 - A Hugging Face token with access to Inference Providers
 - Internet access for search and API-backed tools
 
-The Python dependencies are listed in [`fluffy_chatbot/requirements.txt`](fluffy_chatbot/requirements.txt).
+Project dependencies and development tools are declared in [`pyproject.toml`](pyproject.toml) and locked in [`uv.lock`](uv.lock).
 
 ## Installation
 
@@ -45,23 +47,16 @@ Clone the repository and enter the project directory:
 
 ```bash
 git clone https://github.com/<your-username>/<your-repository>.git
-cd <your-repository>/fluffy_chatbot
+cd <your-repository>
 ```
 
-Create and activate a virtual environment:
+Install the project and its dependencies:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+uv sync
 ```
 
-Install dependencies:
-
-```bash
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m pip install pytest
-```
+`uv sync` creates `.venv` and installs the dependencies from `uv.lock`, including the development dependency group for tests. The required Python version is read from `.python-version`.
 
 ## Configuration
 
@@ -86,22 +81,41 @@ export HF_MODEL="meta-llama/Llama-3.1-8B-Instruct:cheapest"
 
 ## Run the Chatbot
 
-From the `fluffy_chatbot` directory, run:
+From the repository root, run:
 
 ```bash
-python chatbot.py
+uv run python fluffy_chatbot/chatbot.py
 ```
 
 Example session:
 
 ```text
-LangGraph chatbot (meta-llama/Llama-3.1-8B-Instruct:cheapest). Type a message, or 'quit' to exit.
+Using model: meta-llama/Llama-3.1-8B-Instruct:cheapest
+LangGraph chatbot. Type a message, or 'quit' to exit.
 You: What is the capital of France?
 Bot: The capital of France is Paris.
 You: quit
 ```
 
 Type `quit`, `exit`, or press `Ctrl+C` to stop the application.
+
+To have the chatbot read each reply aloud using an offline system voice, run:
+
+```bash
+uv run python fluffy_chatbot/chatbot.py --speak
+```
+
+The `--speak` option uses macOS's built-in `say` command on macOS and `pyttsx3` on other platforms. Press `Ctrl+C` while a reply is being spoken to stop that reply and continue chatting; at the input prompt, `Ctrl+C` exits the chatbot. Speech is generated locally and isn't sent to an online service. Without `--speak`, replies are displayed as text only.
+
+## Live Speech to Text
+
+```bash
+uv run python fluffy_chatbot/speech_to_text.py
+```
+
+The script transcribes microphone audio locally and displays partial results as you speak. Press `Ctrl+C` to stop. On first run, Vosk downloads its small English model (about 40 MB); later runs use the cached model. Grant microphone access to your terminal or editor if macOS asks. Use `uv run python fluffy_chatbot/speech_to_text.py --list-devices` to see available microphones, or `--device ID` to select one.
+
+For a native C++ version that can be built on macOS and Raspberry Pi, see [`audio/README.md`](audio/README.md). It uses the same local Vosk recognition approach and requires platform-specific Vosk libraries and a downloaded model.
 
 ## Example Prompts
 
@@ -126,16 +140,16 @@ The included [`company-policy.txt`](fluffy_chatbot/docs/company-policy.txt) demo
 
 The test suite uses mocked network and model dependencies, so it does not require `HF_TOKEN` or live API calls.
 
-From `fluffy_chatbot/`, run:
+From the repository root, run:
 
 ```bash
-pytest
+uv run pytest fluffy_chatbot
 ```
 
-Or run the test module directly:
+Or run a specific test module:
 
 ```bash
-python -m pytest test_chatbot.py
+uv run pytest fluffy_chatbot/test_chatbot.py
 ```
 
 ## Project Structure
@@ -143,13 +157,18 @@ python -m pytest test_chatbot.py
 ```text
 fluffy_sandbox/
 ├── README.md
+├── pyproject.toml
+├── uv.lock
+├── .python-version
+├── audio/
+│   └── README.md
 └── fluffy_chatbot/
-    ├── chatbot.py             # CLI, LangGraph workflow, tools, and RAG
-    ├── test_chatbot.py        # Unit tests
-    ├── requirements.txt       # Python dependencies
-    ├── .gitignore
+    ├── chatbot.py
+    ├── speech_to_text.py
+    ├── test_chatbot.py
+    ├── test_speech_to_text.py
     └── docs/
-        └── company-policy.txt  # Example local knowledge document
+        └── company-policy.txt
 ```
 
 ## Dependencies
@@ -159,6 +178,8 @@ fluffy_sandbox/
 - [LangChain OpenAI](https://python.langchain.com/docs/integrations/chat/openai/) - OpenAI-compatible model integration
 - [DuckDuckGo Search](https://pypi.org/project/ddgs/) - web search
 - [python-dotenv](https://pypi.org/project/python-dotenv/) - environment-variable loading
+- [pyttsx3](https://pypi.org/project/pyttsx3/) - offline speech output
+- [Vosk](https://pypi.org/project/vosk/) and [sounddevice](https://pypi.org/project/sounddevice/) - local speech recognition
 
 External weather, exchange-rate, and Wikipedia services are contacted only when their respective tools are used.
 
