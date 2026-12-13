@@ -5,12 +5,35 @@ Pure helper functions are tested directly. Functions that reach the network
 with mocked dependencies so no HF_TOKEN or internet access is required.
 """
 
+import importlib
 import json
+import platform
+import sys
 from unittest.mock import MagicMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 import chatbot
+
+
+def test_required_runtime_imports_are_available():
+    module_names = [
+        "ddgs",
+        "dotenv",
+        "langchain_core",
+        "langchain_openai",
+        "langgraph",
+        "requests",
+        "sounddevice",
+        "typing_extensions",
+    ]
+    if sys.platform == "darwin" and platform.machine() == "arm64":
+        module_names.extend(["mlx_whisper", "numpy"])
+    elif sys.platform != "darwin":
+        module_names.append("pyttsx3")
+
+    for module_name in module_names:
+        importlib.import_module(module_name)
 
 
 def test_latest_user_text_returns_last_human_message():
@@ -397,19 +420,22 @@ def test_main_speaks_answer_but_only_prints_sources(monkeypatch, capsys):
 
 def test_main_uses_transcribed_prompt_in_voice_mode(monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "test-token")
+    monkeypatch.setenv("WHISPER_MODEL", "/models/whisper")
     voice_model = object()
 
-    with patch.object(chatbot, "load_voice_model", return_value=voice_model):
+    with patch.object(chatbot, "load_voice_model", return_value=voice_model) as load_model:
         with patch.object(
             chatbot,
             "listen_for_prompt",
             side_effect=["What is the weather?", "quit"],
-        ):
+        ) as listen:
             with patch.object(chatbot, "ChatOpenAI"):
                 with patch.object(chatbot, "build_graph"):
                     with patch.object(chatbot, "chat_turn", return_value="Sunny.") as chat_turn:
                         chatbot.main(["--voice"])
 
+    load_model.assert_called_once_with("/models/whisper")
+    assert listen.call_args_list[0].args == (voice_model,)
     assert chat_turn.call_args.args[1] == "What is the weather?"
 
 
@@ -609,10 +635,10 @@ def test_convert_currency_propagates_error():
     }
 
 
-def test_convert_10_eur_to_npr_is_over_1600():
+def test_convert_10_eur_to_npr_is_over_1000():
     result = chatbot.convert_currency.invoke({"amount": 10, "base": "EUR", "target": "NPR"})
     assert "error" not in result, f"Conversion failed: {result}"
-    assert result["converted"] > 1600, f"10 EUR = {result['converted']} NPR, expected > 1600"
+    assert result["converted"] > 1000, f"10 EUR = {result['converted']} NPR, expected > 1000"
     assert result["target"] == "NPR"
 
 

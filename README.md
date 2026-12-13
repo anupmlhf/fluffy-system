@@ -10,7 +10,7 @@ The app uses the Hugging Face Inference Providers OpenAI-compatible API. By defa
 - Local RAG over `.txt` and `.md` files in `docs/`
 - Short-lived conversation memory for a terminal session
 - Hugging Face-hosted chat model support
-- Optional spoken prompts using local Vosk speech recognition
+- Optional spoken prompts using the local MLX Whisper Tiny model (`mlx-community/whisper-tiny`) on Apple Silicon Macs
 - Tool calling for:
   - Currency exchange and conversion
   - Current weather for named places or coordinates, using °F in North America and °C elsewhere
@@ -37,9 +37,9 @@ flowchart TD
     Start([Start]) --> Flags[Parse --voice and --speak]
     Flags --> Setup[Load configuration; create model, tools, retriever, and graph]
     Setup --> VoiceMode{--voice enabled?}
-    VoiceMode -->|Yes| LoadVosk[Load local Vosk model]
+    VoiceMode -->|Yes| LoadWhisper[Resolve cached local MLX Whisper Tiny model]
     VoiceMode -->|No| InputMode
-    LoadVosk --> InputMode{Choose input method}
+    LoadWhisper --> InputMode{Choose input method}
 
     InputMode -->|Typed| Typed[/Read typed prompt/]
     InputMode -->|Spoken| Mic[Capture microphone audio]
@@ -129,6 +129,8 @@ You can also set the variables in your shell:
 ```bash
 export HF_TOKEN="your_hugging_face_token"
 export HF_MODEL="meta-llama/Llama-3.1-8B-Instruct:cheapest"
+# Optional path to a local MLX Whisper model directory:
+export WHISPER_MODEL="$HOME/models/whisper-tiny"
 ```
 
 > Never commit `.env` or expose your Hugging Face token in source code or screenshots.
@@ -161,16 +163,22 @@ uv run python fluffy_chatbot/chatbot.py --speak
 
 The `--speak` option uses macOS's built-in `say` command on macOS and `pyttsx3` on other platforms. Press `Ctrl+C` while a reply is being spoken to stop that reply and continue chatting; at the input prompt, `Ctrl+C` exits the chatbot. Speech is generated locally and isn't sent to an online service. Without `--speak`, replies are displayed as text only.
 
-To speak prompts into the chatbot instead of typing them, run:
+To speak prompts into the chatbot instead of typing them on an Apple Silicon Mac, run:
 
 ```bash
 uv run python fluffy_chatbot/chatbot.py --voice
 ```
 
-Vosk streams the recognized text to the terminal while you speak and submits it after three seconds of silence. Press `Ctrl+C` to finish and submit the current prompt early. Say `quit` or `exit` to leave voice mode. Combine `--voice` and `--speak` for a spoken conversation:
+Voice prompts use the MLX Whisper Tiny checkpoint, `mlx-community/whisper-tiny`, resolved from the local Hugging Face model cache. Audio transcription runs locally; model IDs are not downloaded by the chatbot. Interim decoding begins about every two seconds while speaking, and newly recognized text is streamed to the prompt line when each pass completes. If Whisper revises earlier words, the displayed line is corrected. The prompt is submitted after three seconds of silence. Press `Ctrl+C` to finish and submit it early. Say `quit` or `exit` to leave voice mode. Combine `--voice` and `--speak` for a spoken conversation:
 
 ```bash
 uv run python fluffy_chatbot/chatbot.py --voice --speak
+```
+
+The default speech model is the cached local snapshot of `mlx-community/whisper-tiny` (MLX Whisper Tiny); it does not download model files. To use a different local MLX Whisper model directory, set `WHISPER_MODEL` or pass `--voice-model /path/to/model`:
+
+```bash
+uv run python fluffy_chatbot/chatbot.py --voice --voice-model /path/to/whisper-model
 ```
 
 ## Live Speech to Text
@@ -179,9 +187,15 @@ uv run python fluffy_chatbot/chatbot.py --voice --speak
 uv run python fluffy_chatbot/speech_to_text.py
 ```
 
-The script transcribes microphone audio locally and displays partial results as you speak. Press `Ctrl+C` to stop. On first run, Vosk downloads its small English model (about 40 MB); later runs use the cached model. Grant microphone access to your terminal or editor if macOS asks. Use `uv run python fluffy_chatbot/speech_to_text.py --list-devices` to see available microphones, or `--device ID` to select one.
+The script transcribes microphone audio locally and streams newly recognized text to the prompt line as interim transcriptions complete. If Whisper revises earlier words, the displayed line is corrected. Press `Ctrl+C` to finish the current utterance. The default model must already be present in the Hugging Face model cache; otherwise, the script reports an error instead of downloading it. You can also provide any local MLX model directory:
 
-For a native C++ version that can be built on macOS and Raspberry Pi, see [`audio/README.md`](audio/README.md). It uses the same local Vosk recognition approach and requires platform-specific Vosk libraries and a downloaded model.
+```bash
+uv run python fluffy_chatbot/speech_to_text.py --model /path/to/whisper-model
+```
+
+Set `WHISPER_MODEL` to the local model directory to use it by default. Hugging Face model IDs are not accepted, and speech recognition never downloads model files. Grant microphone access to your terminal or editor if macOS asks. Voice input requires an Apple Silicon Mac. Use `uv run python fluffy_chatbot/speech_to_text.py --list-devices` to see available microphones, or `--device ID` to select one.
+
+For a separate native C++ version that can be built on macOS and Raspberry Pi, see [`audio/README.md`](audio/README.md). That standalone example still uses Vosk and requires platform-specific Vosk libraries and a downloaded model.
 
 ## Example Prompts
 
@@ -246,7 +260,7 @@ fluffy_sandbox/
 - [DuckDuckGo Search](https://pypi.org/project/ddgs/) - web search
 - [python-dotenv](https://pypi.org/project/python-dotenv/) - environment-variable loading
 - [pyttsx3](https://pypi.org/project/pyttsx3/) - offline speech output
-- [Vosk](https://pypi.org/project/vosk/) and [sounddevice](https://pypi.org/project/sounddevice/) - local speech recognition
+- [MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) and [sounddevice](https://python-sounddevice.readthedocs.io/) - local speech recognition on Apple Silicon Macs
 
 External weather, exchange-rate, and Wikipedia services are contacted only when their respective tools are used.
 

@@ -1,22 +1,80 @@
-"""Transcribe live microphone audio with a local Vosk model."""
+"""Transcribe live microphone audio with a local MLX Whisper model."""
 
 import argparse
 from array import array
-import json
+import os
 import queue
 import sys
 import time
+from pathlib import Path
 
 import sounddevice as sd
-from vosk import KaldiRecognizer, Model
 
+SAMPLE_RATE = 16000
 BLOCK_SIZE = 8000
 SILENCE_SECONDS = 3.0
-SILENCE_RMS_THRESHOLD = 500
+SILENCE_RMS_THRESHOLD = 500 / 32768
+PARTIAL_TRANSCRIPTION_INTERVAL = 2.0
+DEFAULT_MODEL_REPO = "mlx-community/whisper-tiny"
+
+
+def _default_model_cache() -> Path:
+    if hub_cache := os.environ.get("HF_HUB_CACHE"):
+        cache_root = Path(hub_cache).expanduser()
+    elif hf_home := os.environ.get("HF_HOME"):
+        cache_root = Path(hf_home).expanduser() / "hub"
+    else:
+        cache_root = (
+            Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")).expanduser()
+            / "huggingface"
+            / "hub"
+        )
+    cache_name = f"models--{DEFAULT_MODEL_REPO.replace('/', '--')}"
+    return cache_root / cache_name
+
+
+DEFAULT_MODEL_CACHE = _default_model_cache()
+DEFAULT_MODEL = str(DEFAULT_MODEL_CACHE)
+
+
+def resolve_model_path(model: str) -> str:
+    """Resolve a local MLX model directory without fetching model files."""
+    model_path = Path(model).expanduser()
+    if model_path == DEFAULT_MODEL_CACHE:
+        snapshots_dir = model_path / "snapshots"
+        revisions = []
+        main_ref = model_path / "refs" / "main"
+        if main_ref.is_file():
+            revisions.append(snapshots_dir / main_ref.read_text().strip())
+        if snapshots_dir.is_dir():
+            revisions.extend(
+                sorted(
+                    snapshots_dir.iterdir(),
+                    key=lambda path: path.stat().st_mtime,
+                    reverse=True,
+                )
+            )
+        for snapshot in dict.fromkeys(revisions):
+            if (
+                (snapshot / "config.json").is_file()
+                and (snapshot / "weights.npz").is_file()
+            ):
+                return str(snapshot.resolve())
+    elif (
+        (model_path / "config.json").is_file()
+        and (model_path / "weights.npz").is_file()
+    ):
+        return str(model_path.resolve())
+
+    raise FileNotFoundError(
+        f"No local MLX Whisper model found at {model_path}. "
+        "Pass a local model directory with --model or set WHISPER_MODEL. "
+        "Model IDs are not downloaded automatically."
+    )
 
 
 def _is_silent(data: bytes) -> bool:
-    samples = array("h")
+    samples = array("f")
     samples.frombytes(data)
     if not samples:
         return True
@@ -24,14 +82,33 @@ def _is_silent(data: bytes) -> bool:
     return squared_sum <= SILENCE_RMS_THRESHOLD**2 * len(samples)
 
 
-def transcribe_once(model: Model, device: int | None = None) -> str:
+def _transcribe_audio(audio_data: bytes, model: str) -> str:
+    model_path = resolve_model_path(model)
+    try:
+        import mlx_whisper
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError(
+            "Offline Whisper input requires mlx-whisper on Apple Silicon macOS."
+        ) from exc
+
+    audio = np.frombuffer(audio_data, dtype=np.float32)
+    result = mlx_whisper.transcribe(
+        audio,
+        path_or_hf_repo=model_path,
+        verbose=None,
+    )
+    return result.get("text", "").strip()
+
+
+def transcribe_once(model: str, device: int | None = None) -> str:
     """Stream a spoken utterance until 3 seconds of silence or Ctrl+C."""
+    model = resolve_model_path(model)
     audio_queue: queue.Queue[bytes] = queue.Queue()
     device_info = sd.query_devices(device, "input")
-    sample_rate = int(device_info["default_samplerate"])
-    recognizer = KaldiRecognizer(model, sample_rate)
-    completed_text = []
+    audio_data = bytearray()
     last_speech_at = None
+    last_transcription_at = None
     last_displayed_text = ""
 
     def on_audio(indata, _frames, _time_info, status) -> None:
@@ -39,13 +116,22 @@ def transcribe_once(model: Model, device: int | None = None) -> str:
             print(f"Audio input warning: {status}", file=sys.stderr)
         audio_queue.put(bytes(indata))
 
+    def display_transcript(text: str) -> None:
+        nonlocal last_displayed_text
+        if text.startswith(last_displayed_text):
+            update = text[len(last_displayed_text):]
+            if update:
+                print(update, end="", flush=True)
+        else:
+            print(f"\r\033[KYou: {text}", end="", flush=True)
+        last_displayed_text = text
+
     def finish() -> str:
-        final_text = json.loads(recognizer.FinalResult()).get("text", "").strip()
-        if final_text:
-            completed_text.append(final_text)
-        text = " ".join(completed_text).strip()
-        print(f"\rYou: {text}", flush=True)
-        return text
+        final_text = _transcribe_audio(bytes(audio_data), model) if audio_data else ""
+        if final_text != last_displayed_text:
+            display_transcript(final_text)
+        print()
+        return final_text
 
     print(
         f"Listening on {device_info['name']}. Speak; "
@@ -54,30 +140,32 @@ def transcribe_once(model: Model, device: int | None = None) -> str:
     print("You: ", end="", flush=True)
     try:
         with sd.RawInputStream(
-            samplerate=sample_rate,
+            samplerate=SAMPLE_RATE,
             blocksize=BLOCK_SIZE,
             device=device,
-            dtype="int16",
+            dtype="float32",
             channels=1,
             callback=on_audio,
         ):
             while True:
                 data = audio_queue.get()
                 now = time.monotonic()
+                audio_data.extend(data)
                 silent = _is_silent(data)
                 if not silent:
                     last_speech_at = now
+                    if last_transcription_at is None:
+                        last_transcription_at = now
 
-                if recognizer.AcceptWaveform(data):
-                    text = json.loads(recognizer.Result()).get("text", "").strip()
-                    if text:
-                        completed_text.append(text)
-
-                partial_text = json.loads(recognizer.PartialResult()).get("partial", "").strip()
-                displayed_text = " ".join([*completed_text, partial_text]).strip()
-                if displayed_text != last_displayed_text:
-                    print(f"\rYou: {displayed_text}", end="", flush=True)
-                    last_displayed_text = displayed_text
+                if (
+                    not silent
+                    and last_transcription_at is not None
+                    and now - last_transcription_at >= PARTIAL_TRANSCRIPTION_INTERVAL
+                ):
+                    partial_text = _transcribe_audio(bytes(audio_data), model)
+                    if partial_text != last_displayed_text:
+                        display_transcript(partial_text)
+                    last_transcription_at = now
 
                 if (
                     silent
@@ -90,8 +178,13 @@ def transcribe_once(model: Model, device: int | None = None) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Transcribe live microphone audio locally.")
+    parser = argparse.ArgumentParser(description="Transcribe microphone audio locally.")
     parser.add_argument("--device", type=int, help="Input device ID; uses the default microphone if omitted")
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("WHISPER_MODEL", DEFAULT_MODEL),
+        help="Local MLX Whisper model directory; model files are never downloaded",
+    )
     parser.add_argument("--list-devices", action="store_true", help="List audio input devices and exit")
     args = parser.parse_args()
 
@@ -99,44 +192,10 @@ def main() -> int:
         print(sd.query_devices())
         return 0
 
-    audio_queue: queue.Queue[bytes] = queue.Queue()
-    device_info = sd.query_devices(args.device, "input")
-    sample_rate = int(device_info["default_samplerate"])
-    model = Model(lang="en-us")
-    recognizer = KaldiRecognizer(model, sample_rate)
-
-    def on_audio(indata, _frames, _time_info, status) -> None:
-        if status:
-            print(f"Audio input warning: {status}", file=sys.stderr)
-        audio_queue.put(bytes(indata))
-
-    print(f"Listening on {device_info['name']}. Please speak. Press Ctrl+C to stop.")
     try:
-        with sd.RawInputStream(
-            samplerate=sample_rate,
-            blocksize=BLOCK_SIZE,
-            device=args.device,
-            dtype="int16",
-            channels=1,
-            callback=on_audio,
-        ):
-            while True:
-                data = audio_queue.get()
-                if recognizer.AcceptWaveform(data):
-                    text = json.loads(recognizer.Result()).get("text", "").strip()
-                    if text:
-                        print(f"\r\033[K{text}", flush=True)
-                else:
-                    partial = json.loads(recognizer.PartialResult()).get("partial", "").strip()
-                    if partial:
-                        print(f"\r\033[K{partial}", end="", flush=True)
+        transcribe_once(args.model, args.device)
     except KeyboardInterrupt:
         print()
-        final_text = json.loads(recognizer.FinalResult()).get("text", "").strip()
-        if final_text:
-            print(final_text)
-        print("Stopped.")
-
     return 0
 
 

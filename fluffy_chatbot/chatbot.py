@@ -740,15 +740,15 @@ def chat_turn(graph, text: str, thread_id: str) -> str:
     return reply
 
 
-def load_voice_model():
-    from speech_to_text import Model
+def load_voice_model(model_name: str | None = None) -> str:
+    from speech_to_text import DEFAULT_MODEL, resolve_model_path
 
-    return Model(lang="en-us")
+    model_name = model_name or os.environ.get("WHISPER_MODEL") or DEFAULT_MODEL
+    return resolve_model_path(model_name)
 
 
-def listen_for_prompt(model) -> str:
+def listen_for_prompt(model: str) -> str:
     from speech_to_text import transcribe_once
-
     return transcribe_once(model)
 
 
@@ -790,7 +790,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--voice",
         action="store_true",
-        help="Capture user prompts from the microphone using local speech recognition",
+        help="Capture user prompts from the microphone using local Whisper speech recognition",
+    )
+    parser.add_argument(
+        "--voice-model",
+        default=os.environ.get("WHISPER_MODEL"),
+        help="Local MLX Whisper model directory; model files are never downloaded",
     )
     args = parser.parse_args(argv)
 
@@ -834,7 +839,7 @@ def main(argv: list[str] | None = None) -> None:
         tools=all_tools,
     )
     thread_id = "cli"
-    voice_model = load_voice_model() if args.voice else None
+    voice_model = load_voice_model(args.voice_model) if args.voice else None
     speech_engine = create_speech_engine() if args.speak else None
 
     input_mode = "Speak a message" if args.voice else "Type a message"

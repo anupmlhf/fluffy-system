@@ -12,10 +12,12 @@ dependencies = [
     "langchain-core",
     "langchain-openai",
     "langgraph",
+    "mlx-whisper; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "pyttsx3; sys_platform != 'darwin'",
     "python-dotenv",
+    "requests",
     "sounddevice",
-    "vosk==0.3.44",
+    "typing-extensions",
 ]
 
 [dependency-groups]
