@@ -15,7 +15,7 @@ BLOCK_SIZE = 8000
 SILENCE_SECONDS = 3.0
 SILENCE_RMS_THRESHOLD = 500 / 32768
 PARTIAL_TRANSCRIPTION_INTERVAL = 2.0
-DEFAULT_MODEL_REPO = "mlx-community/whisper-tiny"
+DEFAULT_MODEL_REPO = "mlx-community/whisper-base.en-mlx"
 
 
 def _default_model_cache() -> Path:
