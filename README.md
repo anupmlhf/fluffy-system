@@ -10,7 +10,7 @@ The app uses the Hugging Face Inference Providers OpenAI-compatible API. By defa
 - Local RAG over `.txt` and `.md` files in `docs/`
 - Short-lived conversation memory for a terminal session
 - Hugging Face-hosted chat model support
-- Optional spoken prompts using the local MLX Whisper Tiny model (`mlx-community/whisper-tiny`) on Apple Silicon Macs
+- Optional spoken prompts using the local MLX Whisper on Apple Silicon Macs
 - Tool calling for:
   - Currency exchange and conversion
   - Current weather for named places or coordinates, using °F in North America and °C elsewhere
@@ -130,7 +130,7 @@ You can also set the variables in your shell:
 export HF_TOKEN="your_hugging_face_token"
 export HF_MODEL="meta-llama/Llama-3.1-8B-Instruct:cheapest"
 # Optional path to a local MLX Whisper model directory:
-export WHISPER_MODEL="$HOME/models/whisper-tiny"
+export WHISPER_MODEL="$HOME/models/whisper-base.en-mlx"
 ```
 
 > Never commit `.env` or expose your Hugging Face token in source code or screenshots.
@@ -195,7 +195,7 @@ uv run python fluffy_chatbot/speech_to_text.py --model /path/to/whisper-model
 
 Set `WHISPER_MODEL` to the local model directory to use it by default. Hugging Face model IDs are not accepted, and speech recognition never downloads model files. Grant microphone access to your terminal or editor if macOS asks. Voice input requires an Apple Silicon Mac. Use `uv run python fluffy_chatbot/speech_to_text.py --list-devices` to see available microphones, or `--device ID` to select one.
 
-For a separate native C++ version that can be built on macOS and Raspberry Pi, see [`audio/README.md`](audio/README.md). That standalone example still uses Vosk and requires platform-specific Vosk libraries and a downloaded model.
+For a separate native C++ version that can be built on macOS, see the `audio_module` [directory](audio_module/). This uses whisper.cpp with Apple Metal GPU acceleration for real-time microphone transcription. Built with CMake and includes .gitignore for the build folder.
 
 ## Example Prompts
 
@@ -272,14 +272,13 @@ External weather, exchange-rate, and Wikipedia services are contacted only when 
 - Model and tool results can be incomplete or incorrect and should be verified for important decisions.
 - Inference-provider pricing and model availability can change.
 
-
 ## Contributing
 
 Contributions are welcome. Please open an issue to discuss substantial changes, add or update tests for behavior changes, and run the test suite before submitting a pull request.
 
 ## About This Project
-This is a personal hobby project built with **LangChain** and **LangGraph** to explore Retrieval-Augmented Generation (RAG) workflows. It is shared for learning and experimentation purposes and is not intended for production use.
 
+This is a personal hobby project built with **LangChain** and **LangGraph** to explore Retrieval-Augmented Generation (RAG) workflows. It is shared for learning and experimentation purposes and is not intended for production use.
 
 ## License
 
