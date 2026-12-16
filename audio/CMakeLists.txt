@@ -6,14 +6,21 @@ option(WHISPER_MIC_USE_GPU   "Enable GPU (Metal) backend" ON)
 option(WHISPER_MIC_USE_FLASH "Enable flash attention"     ON)
 option(WHISPER_MIC_BUILD_RUN "Add 'run' target for convenience" ON)
 
-set(WHISPER_ROOT    "${CMAKE_SOURCE_DIR}/whisper.cpp" CACHE PATH "Path to whisper.cpp root")
-set(WHISPER_INCLUDE "${WHISPER_ROOT}/include")
-set(WHISPER_EXAMPLES "${WHISPER_ROOT}/examples")
-set(WHISPER_GGML_INCLUDE "${WHISPER_ROOT}/ggml/include")
+# whisper.cpp repository reference (external, not included in this project)
+# See: https://github.com/ggml-org/whisper.cpp.git
+set(WHISPER_ROOT    "https://github.com/ggml-org/whisper.cpp.git" CACHE PATH "Path to whisper.cpp root (external repo)")
 
-set(WHISPER_LIB_DIR "${WHISPER_ROOT}/build/bin" CACHE PATH "Directory containing built whisper/libggml dylibs")
+# Note: whisper libraries and headers are expected to be available system-wide
+# or built separately. The whisper_mic executable links against pre-built
+# libwhisper and libggml dylibs/so files.
 
-set(WHISPER_MODEL_DEFAULT "${WHISPER_ROOT}/models/ggml-base.en.bin")
+set(WHISPER_INCLUDE "/usr/local/include")
+set(WHISPER_EXAMPLES "/usr/local/examples")
+set(WHISPER_GGML_INCLUDE "/usr/local/ggml/include")
+
+set(WHISPER_LIB_DIR "/usr/local/lib" CACHE PATH "Directory containing built whisper/libggml dylibs")
+
+set(WHISPER_MODEL_DEFAULT "$HOME/models/whisper-base.en.bin")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -71,7 +78,7 @@ if (WHISPER_MIC_BUILD_RUN AND APPLE)
             DYLD_LIBRARY_PATH="${WHISPER_LIB_DIR}"
             $<TARGET_FILE:whisper_mic>
             -m "${WHISPER_MODEL_DEFAULT}"
-        WORKING_DIRECTORY "${WHISPER_ROOT}"
+        WORKING_DIRECTORY "."
         COMMENT "Running whisper_mic (Ctrl+C to stop)"
     )
 endif()
